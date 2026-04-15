@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: team-intelligence-postgres
+    environment:
+      POSTGRES_USER: team_intelligence
+      POSTGRES_PASSWORD: team_intelligence_dev
+      POSTGRES_DB: team_intelligence
+    ports:
+      - "5435:5432"
+    volumes:
+      - team_intelligence_postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U team_intelligence"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  team_intelligence_postgres_data:

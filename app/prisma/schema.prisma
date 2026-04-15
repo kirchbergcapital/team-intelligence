@@ -1,0 +1,377 @@
+// Team Intelligence — Prisma Schema
+// Based on Google Project Oxygen + Aristotle + Edmondson PS Scale
+// Phase 4: Automation (TeamMember.email, AutomationLog)
+// Phase 5: Auth/RBAC (User, Account, Session), Custom Surveys, Benchmarks
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────
+// Enums
+// ─────────────────────────────────────────────
+
+enum SurveyType {
+  ARISTOTLE
+  PS_SCALE
+  OXYGEN
+  CUSTOM
+}
+
+enum CycleStatus {
+  DRAFT
+  ACTIVE
+  CLOSED
+}
+
+enum PlanType {
+  OXYGEN_COACHING
+  TEAM_DIAGNOSTICS
+  INTERVENTION_PLAN
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ORG_ADMIN
+  ORG_VIEWER
+}
+
+// ─────────────────────────────────────────────
+// Auth — User, Account, Session (NextAuth v5)
+// ─────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  password      String?   // bcrypt hash; null for OAuth-only users
+  role          UserRole  @default(ORG_VIEWER)
+  orgId         String?   // null for SUPER_ADMIN
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  org      Organization? @relation(fields: [orgId], references: [id])
+  accounts Account[]
+  sessions Session[]
+
+  @@index([orgId])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ─────────────────────────────────────────────
+// Organization & Team Structure
+// ─────────────────────────────────────────────
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  teams                 Team[]
+  managers              Manager[]
+  users                 User[]
+  customSurveyTemplates CustomSurveyTemplate[]
+}
+
+model Team {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  orgId       String
+  managerId   String?
+  teamSize    Int?
+  isRemote    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  org           Organization      @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  manager       Manager?          @relation(fields: [managerId], references: [id])
+  teamMembers   TeamMember[]
+  surveyCycles  SurveyCycle[]
+  healthScores  TeamHealthScore[]
+  coachingPlans AICoachingPlan[]  @relation("TeamCoachingPlans")
+
+  @@index([orgId])
+}
+
+model Manager {
+  id        String   @id @default(cuid())
+  name      String
+  email     String
+  orgId     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  org                 Organization               @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  teams               Team[]
+  managerSurveys      ManagerSurvey[]
+  effectivenessScores ManagerEffectivenessScore[]
+  coachingPlans       AICoachingPlan[]           @relation("ManagerCoachingPlans")
+
+  @@unique([email, orgId])
+  @@index([orgId])
+}
+
+model TeamMember {
+  id       String   @id @default(cuid())
+  teamId   String
+  name     String?
+  email    String?  // used by automation for sending individual survey invites
+  role     String?
+  joinedAt DateTime @default(now())
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@index([teamId])
+}
+
+// ─────────────────────────────────────────────
+// Custom Survey Templates (Phase 5)
+// ─────────────────────────────────────────────
+
+model CustomSurveyTemplate {
+  id          String   @id @default(cuid())
+  orgId       String
+  name        String
+  description String?
+  scale       String   @default("likert5") // "likert5" | "likert7"
+  questions   Json     // Array<{ id, text, groupKey?, reverseScored? }>
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  org          Organization  @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  surveyCycles SurveyCycle[]
+
+  @@index([orgId])
+}
+
+// ─────────────────────────────────────────────
+// Survey System — Team (Aristotle / PS Scale / Custom)
+// ─────────────────────────────────────────────
+
+model SurveyCycle {
+  id                 String      @id @default(cuid())
+  teamId             String
+  type               SurveyType
+  title              String?
+  status             CycleStatus @default(DRAFT)
+  anonymousLinkToken String      @unique @default(cuid())
+  templateId         String?     // set when type = CUSTOM
+  startedAt          DateTime?
+  closedAt           DateTime?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  team        Team                  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  template    CustomSurveyTemplate? @relation(fields: [templateId], references: [id])
+  responses   SurveyResponse[]
+  healthScore TeamHealthScore?
+
+  @@index([teamId, status])
+}
+
+model SurveyResponse {
+  id              String   @id @default(cuid())
+  cycleId         String
+  respondentHash  String
+  responses       Json
+  qualitativeText String?
+  submittedAt     DateTime @default(now())
+
+  cycle SurveyCycle @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+
+  @@unique([cycleId, respondentHash])
+  @@index([cycleId])
+}
+
+model TeamHealthScore {
+  id                  String   @id @default(cuid())
+  teamId              String
+  cycleId             String   @unique
+  psychologicalSafety Float
+  dependability       Float
+  structureClarity    Float
+  meaning             Float
+  impact              Float
+  overallScore        Float
+  responseCount       Int
+  distributionData    Json?
+  calculatedAt        DateTime @default(now())
+
+  team  Team        @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  cycle SurveyCycle @relation(fields: [cycleId], references: [id])
+
+  @@index([teamId])
+}
+
+// ─────────────────────────────────────────────
+// Survey System — Manager (Oxygen)
+// ─────────────────────────────────────────────
+
+model ManagerSurvey {
+  id                 String      @id @default(cuid())
+  managerId          String
+  title              String?
+  status             CycleStatus @default(DRAFT)
+  anonymousLinkToken String      @unique @default(cuid())
+  startedAt          DateTime?
+  closedAt           DateTime?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  manager            Manager                    @relation(fields: [managerId], references: [id], onDelete: Cascade)
+  responses          ManagerSurveyResponse[]
+  effectivenessScore ManagerEffectivenessScore?
+
+  @@index([managerId, status])
+}
+
+model ManagerSurveyResponse {
+  id              String   @id @default(cuid())
+  surveyId        String
+  respondentHash  String
+  responses       Json
+  qualitativeText String?
+  submittedAt     DateTime @default(now())
+
+  survey ManagerSurvey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+
+  @@unique([surveyId, respondentHash])
+  @@index([surveyId])
+}
+
+model ManagerEffectivenessScore {
+  id             String   @id @default(cuid())
+  managerId      String
+  surveyId       String   @unique
+  behaviorScores Json
+  overallScore   Float
+  responseCount  Int
+  calculatedAt   DateTime @default(now())
+
+  manager Manager       @relation(fields: [managerId], references: [id], onDelete: Cascade)
+  survey  ManagerSurvey @relation(fields: [surveyId], references: [id])
+
+  @@index([managerId])
+}
+
+// ─────────────────────────────────────────────
+// AI Analysis & Coaching Plans
+// ─────────────────────────────────────────────
+
+model AICoachingPlan {
+  id              String    @id @default(cuid())
+  planType        PlanType
+  managerId       String?
+  teamId          String?
+  analysis        String    @db.Text
+  recommendations Json
+  rawResponse     Json?
+  generatedAt     DateTime  @default(now())
+  followUpAt      DateTime?
+
+  manager Manager? @relation("ManagerCoachingPlans", fields: [managerId], references: [id])
+  team    Team?    @relation("TeamCoachingPlans", fields: [teamId], references: [id])
+
+  @@index([managerId])
+  @@index([teamId])
+}
+
+// ─────────────────────────────────────────────
+// Benchmark Database (Phase 5)
+// ─────────────────────────────────────────────
+
+model BenchmarkSnapshot {
+  id            String     @id @default(cuid())
+  surveyType    SurveyType
+  snapshotAt    DateTime   @default(now())
+  orgCount      Int
+  teamCount     Int
+  responseCount Int
+
+  // Aristotle / PS Scale dimension percentiles
+  psychSafetyP25   Float?
+  psychSafetyP50   Float?
+  psychSafetyP75   Float?
+  dependabilityP25 Float?
+  dependabilityP50 Float?
+  dependabilityP75 Float?
+  structClarityP25 Float?
+  structClarityP50 Float?
+  structClarityP75 Float?
+  meaningP25       Float?
+  meaningP50       Float?
+  meaningP75       Float?
+  impactP25        Float?
+  impactP50        Float?
+  impactP75        Float?
+  overallP25       Float?
+  overallP50       Float?
+  overallP75       Float?
+
+  // Manager (Oxygen) percentiles
+  managerOverallP25 Float?
+  managerOverallP50 Float?
+  managerOverallP75 Float?
+  behaviorData      Json?   // { "1": { p25, p50, p75 }, ..., "10": {...} }
+
+  @@index([surveyType, snapshotAt])
+}
+
+// ─────────────────────────────────────────────
+// Automation Log (Phase 4)
+// ─────────────────────────────────────────────
+
+model AutomationLog {
+  id        String   @id @default(cuid())
+  action    String   // "launch" | "close" | "remind"
+  orgId     String?
+  details   Json?
+  createdAt DateTime @default(now())
+}
